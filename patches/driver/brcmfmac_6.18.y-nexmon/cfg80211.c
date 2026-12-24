@@ -5428,7 +5428,14 @@ static int brcmf_cfg80211_get_channel(struct wiphy *wiphy,
 		width = NL80211_CHAN_WIDTH_40;
 		break;
 	case BRCMU_CHAN_BW_20:
-		width = NL80211_CHAN_WIDTH_20;
+		/* cfg80211 rejects an HT20 chandef if the band has no HT
+		 * capabilities, which happens when the firmware's locale
+		 * disables 11n (nmode=0).
+		 */
+		if (wiphy->bands[band] && wiphy->bands[band]->ht_cap.ht_supported)
+			width = NL80211_CHAN_WIDTH_20;
+		else
+			width = NL80211_CHAN_WIDTH_20_NOHT;
 		break;
 	case BRCMU_CHAN_BW_80P80:
 		width = NL80211_CHAN_WIDTH_80P80;
@@ -6962,6 +6969,7 @@ static int brcmf_setup_wiphybands(struct brcmf_cfg80211_info *cfg)
 	u32 bw_cap[2] = { WLC_BW_20MHZ_BIT, WLC_BW_20MHZ_BIT };
 	u32 rxchain;
 	u32 nchain;
+	int nmode_err, vht_err;
 	int err;
 	s32 i;
 	struct ieee80211_supported_band *band;
@@ -6969,8 +6977,9 @@ static int brcmf_setup_wiphybands(struct brcmf_cfg80211_info *cfg)
 	u32 txbf_bfe_cap = 0;
 	u32 txbf_bfr_cap = 0;
 
-	(void)brcmf_fil_iovar_int_get(ifp, "vhtmode", &vhtmode);
-	err = brcmf_fil_iovar_int_get(ifp, "nmode", &nmode);
+	vht_err = brcmf_fil_iovar_int_get(ifp, "vhtmode", &vhtmode);
+	nmode_err = brcmf_fil_iovar_int_get(ifp, "nmode", &nmode);
+	err = nmode_err;
 	if (err) {
 		bphy_err(drvr, "nmode error (%d)\n", err);
 	} else {
@@ -7014,11 +7023,26 @@ static int brcmf_setup_wiphybands(struct brcmf_cfg80211_info *cfg)
 		if (band == NULL)
 			continue;
 
-		if (nmode)
-			brcmf_update_ht_cap(band, bw_cap, nchain);
-		if (vhtmode)
-			brcmf_update_vht_cap(band, bw_cap, nchain, txstreams,
-					     txbf_bfe_cap, txbf_bfr_cap);
+		/* The firmware's locale can disable 11n (and hence 11ac), so
+		 * nmode and vhtmode may change with the country. Clear the
+		 * capabilities when they are disabled, but leave them alone
+		 * if they couldn't be read.
+		 */
+		if (!nmode_err) {
+			if (nmode)
+				brcmf_update_ht_cap(band, bw_cap, nchain);
+			else
+				memset(&band->ht_cap, 0, sizeof(band->ht_cap));
+		}
+		if (!nmode_err && !vht_err) {
+			if (nmode && vhtmode)
+				brcmf_update_vht_cap(band, bw_cap, nchain,
+						     txstreams, txbf_bfe_cap,
+						     txbf_bfr_cap);
+			else
+				memset(&band->vht_cap, 0,
+				       sizeof(band->vht_cap));
+		}
 	}
 
 	return 0;
@@ -7658,7 +7682,7 @@ static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 		if ((isupper(ccreq.country_abbrev[0]) &&
 		     isupper(ccreq.country_abbrev[1])) ||
 		    !saved_ccode[0])
-			return;
+			goto reapply_channel_list;
 		alpha2 = saved_ccode;
 		pr_debug("brcmfmac: substituting saved ccode %c%c\n",
 			 alpha2[0], alpha2[1]);
@@ -7676,6 +7700,10 @@ static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 		  alpha2[0], alpha2[1]);
 
 	err = brcmf_translate_country_code(ifp->drvr, alpha2, &ccreq);
+	if (err == -EAGAIN) {
+		/* Same country */
+		goto reapply_channel_list;
+	}
 	if (err)
 		return;
 
@@ -7684,6 +7712,12 @@ static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 		bphy_err(drvr, "Firmware rejected country setting\n");
 		return;
 	}
+
+reapply_channel_list:
+	/* cfg80211 has just rebuilt the channel flags from its regulatory rules
+	 * (country IE on connect, restore after disconnect), re-enabling channels
+	 * the firmware does not support. Apply the firmware's channel list again.
+	 */
 	brcmf_setup_wiphybands(cfg);
 }
 
@@ -7725,6 +7759,7 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 	s32 err = 0;
 	s32 io_type;
 	u16 *cap = NULL;
+	bool bw40_2g;
 
 	if (!ndev) {
 		bphy_err(drvr, "ndev is invalid\n");
@@ -7804,16 +7839,20 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 		goto priv_out;
 	}
 
+	/* If cfg80211 didn't disable 40MHz HT CAP in wiphy_register(),
+	 * setup 40MHz in 2GHz band and enable OBSS scanning. Check this
+	 * before brcmf_setup_wiphybands(), which clears the HT capabilities
+	 * if the firmware has 11n disabled.
+	 */
+	bw40_2g = cap && (*cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40);
+
 	err = brcmf_setup_wiphybands(cfg);
 	if (err) {
 		bphy_err(drvr, "Setting wiphy bands failed (%d)\n", err);
 		goto wiphy_unreg_out;
 	}
 
-	/* If cfg80211 didn't disable 40MHz HT CAP in wiphy_register(),
-	 * setup 40MHz in 2GHz band and enable OBSS scanning.
-	 */
-	if (cap && (*cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40)) {
+	if (bw40_2g) {
 		err = brcmf_enable_bw40_2g(cfg);
 		if (!err)
 			err = brcmf_fil_iovar_int_set(ifp, "obss_coex",
