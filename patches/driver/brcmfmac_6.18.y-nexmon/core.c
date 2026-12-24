@@ -129,8 +129,18 @@ nexmon_nl_ioctl_handler(struct sk_buff *skb)
     struct brcmf_if *ifp;
     struct sk_buff *skb_out;
     struct nlmsghdr *nlh_tx;
+    u32 len;
 
      brcmf_err("NEXMON: %s: Enter\n", __FUNCTION__);
+
+    /* The lengths come from userspace: the message has to fit in the skb and
+     * hold at least the header in front of the payload. */
+     if (!nlmsg_ok(nlh, skb->len) ||
+         nlmsg_len(nlh) < offsetof(struct nexudp_ioctl_header, payload)) {
+        brcmf_err("NEXMON: %s: invalid message length, skb->len: %d\n", __FUNCTION__, skb->len);
+        return;
+    }
+    len = nlmsg_len(nlh) - offsetof(struct nexudp_ioctl_header, payload);
 
      brcmf_err("NEXMON: %s: %08x %d %d\n", __FUNCTION__, *(int *) frame->nexudphdr.nex, nlmsg_len(nlh), skb->len);
 
@@ -167,18 +177,22 @@ nexmon_nl_ioctl_handler(struct sk_buff *skb)
 
      if (frame->set) {
         brcmf_err("NEXMON: %s: calling brcmf_fil_cmd_data_set, cmd: %d\n", __FUNCTION__, frame->cmd);
-        brcmf_fil_cmd_data_set(ifp, frame->cmd, frame->payload, nlmsg_len(nlh) - sizeof(struct nexudp_ioctl_header) + sizeof(char));
+        brcmf_fil_cmd_data_set(ifp, frame->cmd, frame->payload, len);
 
         skb_out = nlmsg_new(4, 0);
+        if (!skb_out)
+            goto unlock;
         nlh_tx = nlmsg_put(skb_out, 0, 0, NLMSG_DONE, 4, 0);
         NETLINK_CB(skb_out).dst_group = 0; /* not in mcast group */
         memcpy(nlmsg_data(nlh_tx), "ACK", 4);
         nlmsg_unicast(nl_sock, skb_out, nlh->nlmsg_pid);
     } else {
         brcmf_err("NEXMON: %s: calling brcmf_fil_cmd_data_get, cmd: %d\n", __FUNCTION__, frame->cmd);
-        brcmf_fil_cmd_data_get(ifp, frame->cmd, frame->payload, nlmsg_len(nlh) - sizeof(struct nexudp_ioctl_header) + sizeof(char));
+        brcmf_fil_cmd_data_get(ifp, frame->cmd, frame->payload, len);
 
          skb_out = nlmsg_new(nlmsg_len(nlh), 0);
+        if (!skb_out)
+            goto unlock;
         nlh_tx = nlmsg_put(skb_out, 0, 0, NLMSG_DONE, nlmsg_len(nlh), 0);
         NETLINK_CB(skb_out).dst_group = 0; /* not in mcast group */
         memcpy(nlmsg_data(nlh_tx), frame, nlmsg_len(nlh));
