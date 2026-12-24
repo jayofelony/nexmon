@@ -83,7 +83,29 @@ struct wlc_d11rxhdr {
  /*NEXMON*/
 static struct netlink_kernel_cfg cfg = {0};
 static struct sock *nl_sock = NULL;
+/* Interface the netlink ioctls go to. nexmon_lock is held for the whole of an
+ * ioctl, so once nexmon_clear_ndev() returns no ioctl uses the interface, or
+ * the drvr and bus behind it, any more and they can be freed.
+ */
 static struct net_device *ndev_global = NULL;
+static DEFINE_MUTEX(nexmon_lock);
+
+static void nexmon_set_ndev(struct net_device *ndev)
+{
+	mutex_lock(&nexmon_lock);
+	ndev_global = ndev;
+	mutex_unlock(&nexmon_lock);
+}
+
+/* Clear ndev_global if it is @ndev, or whatever it is if @ndev is NULL.
+ * Waits for an ioctl in progress, which the dcmd timeouts bound. */
+static void nexmon_clear_ndev(struct net_device *ndev)
+{
+	mutex_lock(&nexmon_lock);
+	if (!ndev || ndev_global == ndev)
+		ndev_global = NULL;
+	mutex_unlock(&nexmon_lock);
+}
 
  struct nexudp_header {
     char nex[3];
@@ -103,8 +125,7 @@ nexmon_nl_ioctl_handler(struct sk_buff *skb)
 {
     struct nlmsghdr *nlh = (struct nlmsghdr *) skb->data;
     struct nexudp_ioctl_header *frame = (struct nexudp_ioctl_header *) nlmsg_data(nlh);
-    /* Local snapshot to avoid a TOCTOU race with brcmf_detach() clearing ndev_global */
-    struct net_device *ndev = ndev_global;
+    struct net_device *ndev;
     struct brcmf_if *ifp;
     struct sk_buff *skb_out;
     struct nlmsghdr *nlh_tx;
@@ -123,21 +144,25 @@ nexmon_nl_ioctl_handler(struct sk_buff *skb)
         return;
     }
 
+    /* Held until the ioctl is done, see ndev_global */
+    mutex_lock(&nexmon_lock);
+    ndev = ndev_global;
+
      if (ndev == NULL) {
         brcmf_err("NEXMON: %s: ndev_global is NULL, bus not ready\n", __FUNCTION__);
-        return;
+        goto unlock;
     }
 
     ifp = netdev_priv(ndev);
 
      if (ifp == NULL || ifp->drvr == NULL) {
         brcmf_err("NEXMON: %s: ifp or drvr is NULL, interface torn down\n", __FUNCTION__);
-        return;
+        goto unlock;
     }
 
      if (ifp->drvr->bus_if->state != BRCMF_BUS_UP) {
         brcmf_err("NEXMON: %s: bus not UP (state=%d), ignoring ioctl\n", __FUNCTION__, ifp->drvr->bus_if->state);
-        return;
+        goto unlock;
     }
 
      if (frame->set) {
@@ -161,6 +186,9 @@ nexmon_nl_ioctl_handler(struct sk_buff *skb)
     }
 
      brcmf_err("NEXMON: %s: Exit\n", __FUNCTION__);
+
+unlock:
+    mutex_unlock(&nexmon_lock);
 }
 
 char *brcmf_ifname(struct brcmf_if *ifp)
@@ -739,9 +767,6 @@ int brcmf_net_attach(struct brcmf_if *ifp, bool locked)
 		  ifp->mac_addr);
 	ndev = ifp->ndev;
 
-	/* NEXMON */
-    ndev_global = ndev;
-
 	/* set appropriate operations */
 	ndev->netdev_ops = &brcmf_netdev_ops_pri;
 
@@ -767,6 +792,10 @@ int brcmf_net_attach(struct brcmf_if *ifp, bool locked)
 	netif_carrier_off(ndev);
 
 	ndev->priv_destructor = brcmf_cfg80211_free_netdev;
+
+	/* NEXMON */
+	nexmon_set_ndev(ndev);
+
 	brcmf_dbg(INFO, "%s: Broadcom Dongle Host Driver\n", ndev->name);
 	return 0;
 
@@ -778,6 +807,9 @@ fail:
 
 void brcmf_net_detach(struct net_device *ndev, bool locked)
 {
+	/* NEXMON: every netdev that brcmf_net_attach() registered ends here */
+	nexmon_clear_ndev(ndev);
+
 	if (ndev->reg_state == NETREG_REGISTERED) {
 		if (locked)
 			cfg80211_unregister_netdevice(ndev);
@@ -1051,9 +1083,6 @@ static void brcmf_del_if(struct brcmf_pub *drvr, s32 bsscfgidx,
 			cancel_work_sync(&ifp->multicast_work);
 			cancel_work_sync(&ifp->ndoffload_work);
 		}
-
-		if (ifp->ndev == ndev_global)
-			ndev_global = NULL;
 
 		brcmf_net_detach(ifp->ndev, locked);
 	} else {
@@ -1587,10 +1616,10 @@ void brcmf_detach(struct device *dev)
 
 	brcmf_bus_change_state(bus_if, BRCMF_BUS_DOWN);
 
-	/* Clear the global pointer before removing interfaces so
-	 * nexmon_nl_ioctl_handler() cannot dereference freed memory during
-	 * the teardown/recovery window. */
-	ndev_global = NULL;
+	/* NEXMON: stop the netlink ioctls and wait for one in progress before
+	 * the interfaces, drvr and bus are torn down. The bus is marked down
+	 * above, so no new one gets through either. */
+	nexmon_clear_ndev(NULL);
 
 	/* make sure primary interface removed last */
 	for (i = BRCMF_MAX_IFS - 1; i > -1; i--) {
