@@ -1108,6 +1108,12 @@ static void brcmf_ops_sdio_remove(struct sdio_func *func)
 	if (bus_if) {
 		sdiodev = bus_if->bus_priv.sdio;
 
+		/* NEXMON: only for the first function to go, as the irqs are
+		 * gone for the second.
+		 */
+		if (sdiodev->sd_irq_requested || sdiodev->oob_irq_requested)
+			brcmf_stop_firmware(&func->dev);
+
 		/* start by unregistering irqs */
 		brcmf_sdiod_intr_unregister(sdiodev);
 

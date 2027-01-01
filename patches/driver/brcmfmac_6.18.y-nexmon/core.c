@@ -1609,6 +1609,35 @@ void brcmf_fw_crashed(struct device *dev)
 	brcmf_bus_schedule_reset(bus_if);
 }
 
+/* NEXMON: stop the firmware's receiver before the driver is removed. The bus
+ * code resets the chip's cores on removal. Doing that while the MAC is still
+ * receiving, as it is in monitor mode, can leave the chip unusable until it is
+ * powered off. Must be called while the bus and its interrupts still work.
+ */
+void brcmf_stop_firmware(struct device *dev)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_pub *drvr = bus_if->drvr;
+	struct brcmf_if *ifp;
+	s32 err;
+
+	if (!drvr || bus_if->state != BRCMF_BUS_UP)
+		return;
+	ifp = drvr->iflist[0];
+	if (!ifp)
+		return;
+
+	err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_SET_MONITOR, 0);
+	if (err)
+		bphy_err(drvr, "BRCMF_C_SET_MONITOR error %d\n", err);
+	/* firmware that does not answer will not answer the next one either */
+	if (err == -ETIMEDOUT)
+		return;
+	err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
+	if (err)
+		bphy_err(drvr, "BRCMF_C_DOWN error %d\n", err);
+}
+
 void brcmf_detach(struct device *dev)
 {
 	s32 i;

@@ -271,6 +271,7 @@ int brcmf_alloc(struct device *dev, struct brcmf_mp_device *settings);
 /* Indication from bus module regarding presence/insertion of dongle. */
 int brcmf_attach(struct device *dev);
 /* Indication from bus module regarding removal/absence of dongle */
+void brcmf_stop_firmware(struct device *dev);
 void brcmf_detach(struct device *dev);
 void brcmf_free(struct device *dev);
 /* Indication from bus module that dongle should be reset */
