@@ -78,8 +78,8 @@ before every stage. `wlan1` is `nmcli`-unmanaged so NetworkManager never grabs i
     40-frame tcpdump capture decoded cleanly (correct band/rate/frequency, plausible
     -40 to -69dBm signal, sane frame types - BA/RTS/CTS - and MAC addresses, including
     the local wlan0 adapter's own MAC as a peer). A second capture on the AP's channel
-    (40, 5200MHz) decoded beacons with the correct SSID "Jachtkamp18" in the clear.
-    Cross-checked against `iw dev wlan0 scan`: BSSID 94:2a:6f:7a:b9:75 at 5200MHz
+    (40, 5200MHz) decoded beacons with the correct SSID "example-ap" in the clear.
+    Cross-checked against `iw dev wlan0 scan`: BSSID 02:00:00:00:00:02 (anonymised) at 5200MHz
     matches exactly. No TRAP, no garbage/all-zero-MAC frames, no wrong-RSSI issue -
     none of the defects the 43430a1 port hit. wl_monitor (0x1A323C, the port's
     weakest pre-build address) is now fully hardware-confirmed.

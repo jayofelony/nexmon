@@ -378,7 +378,7 @@ path itself works and isn't a false negative.
 
 Then: brought up `wlan0mon` (type monitor), set channel 6 (confirmed via
 `iw dev wlan0 scan` to have multiple real, actively-beaconing APs in range —
-`Jachtkamp18` etc., beacon interval 100ms, so ~150 beacons expected in a
+`example-ap` etc., beacon interval 100ms, so ~150 beacons expected in a
 15s window at minimum), ran `tcpdump -i wlan0mon` for 15 seconds. Result:
 **0 packets captured, and zero new `CONSOLE:` lines of any kind** — not just
 no `wl_monitor_hook: called` line, but no firmware console output *at all*
@@ -769,8 +769,8 @@ like a `set_channel` bug because that is the command bettercap issues most often
    (`0xa5e2`) instead of `wl_monitor_radiotap`. Identical 5.5-minute load:
    **zero** `-110` and a still-responsive chip.
 
-Note on measuring this: the site is rural with 3 APs (`Jachtkamp18`,
-`_IoT`, `_Gast` plus a hidden BSSID on the same radio), so ~30-50 frames/s.
+Note on measuring this: the test site has few APs (3, names anonymised: `example-ap`,
+`example-iot`, `example-guest`, plus a hidden BSSID on the same radio), so ~30-50 frames/s.
 pcap *size* is therefore useless as a health signal - a small capture is normal
 here, not evidence the firmware died. Only the `-110` count and whether
 `set_channel` still answers are reliable.
